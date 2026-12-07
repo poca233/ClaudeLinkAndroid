@@ -422,10 +422,11 @@ class ClaudeLinkActivity : AppCompatActivity(), ServiceConnection.Callback {
             checkedAt?.let { line("检测时间：${DateFormat.getTimeInstance().format(it)}", 12) }
         }
         result.forEach { check -> card().apply {
-            val label = if (check.pending) "检测中" else check.label ?: when { check.kind > 0 -> "通过"; check.kind < 0 -> "失败"; else -> "注意" }
-            line("${check.title} · $label", 17, true).setTextColor(when {
+            val unverified = !check.pending && check.label == "未验证"
+            if (unverified) background = shape(Color.rgb(255, 240, 240))
+            line("${check.title} · ${check.displayLabel}", 17, true).setTextColor(when {
                 check.pending || check.label == "参考" -> Color.rgb(58, 103, 160)
-                check.label == "未验证" -> muted
+                unverified -> Color.rgb(211, 47, 47)
                 check.kind > 0 -> Color.rgb(46, 121, 85)
                 check.kind < 0 -> Color.rgb(176, 66, 58)
                 else -> accent
@@ -442,7 +443,7 @@ class ClaudeLinkActivity : AppCompatActivity(), ServiceConnection.Callback {
         } }
         if (result.isNotEmpty()) card().apply {
             action("复制诊断摘要") {
-                val summary = "Claude Link Android ${BuildConfig.VERSION_NAME}\n${checkedAt ?: ""}\n" + result.joinToString("\n\n") { "${it.title}\n${it.detail}" }
+                val summary = "Claude Link Android ${BuildConfig.VERSION_NAME}\n${checkedAt ?: ""}\n" + result.joinToString("\n\n") { "${it.title} · ${it.displayLabel}\n${it.detail}" }
                 (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("诊断摘要", summary))
                 toast("已复制（包含出口和 DNS IP，请按需分享）")
             }

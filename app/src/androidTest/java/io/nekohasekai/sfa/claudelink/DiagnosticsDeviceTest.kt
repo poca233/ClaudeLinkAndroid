@@ -27,6 +27,62 @@ import android.widget.TextView
 class DiagnosticsDeviceTest {
     private fun views(root: View): List<View> = listOf(root) + if (root is ViewGroup) (0 until root.childCount).flatMap { views(root.getChildAt(it)) } else emptyList()
 
+    @Test fun unverifiedResultsRenderAsBrightRedNotPassed() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("diagnosticStatusUi") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val before = LinkStore(context).load().serialize().toString()
+        val type = ClaudeLinkActivity::class.java
+        fun field(name: String) = type.getDeclaredField(name).apply { isAccessible = true }
+        val render = type.getDeclaredMethod("render").apply { isAccessible = true }
+        var activity: ClaudeLinkActivity? = null
+        // The authorized ADB session opens the activity in the foreground on Xiaomi.
+        withTimeout(30_000) {
+            while (activity == null) {
+                instrumentation.runOnMainSync {
+                    activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<ClaudeLinkActivity>().firstOrNull { field("ready").getBoolean(it) }
+                }
+                if (activity == null) delay(100)
+            }
+        }
+        instrumentation.runOnMainSync {
+            val previous = field("result").get(activity)
+            val previousTab = field("tab").getInt(activity)
+            val fixtures = listOf(
+                LinkDiagnostics.consistency(listOf(LinkCheck("普通出口", "", ip = "192.0.2.1"))),
+                LinkCheck("账户、套餐与额度", "请在官方客户端确认，未发送账户凭据。", label = "未验证"),
+                LinkCheck("IPv6 出口能力", "未获取结果。", label = "未验证"),
+                LinkCheck("正在检测", "等待结果。", pending = true, label = "未验证"),
+                LinkCheck("出口地区", "仅供参考。", label = "参考"),
+                LinkCheck("完整检查", "已完成。", 1),
+                LinkCheck("不完整检查", "部分请求未返回。", label = "部分验证")
+            )
+            try {
+                field("result").set(activity, fixtures)
+                field("tab").setInt(activity, 3)
+                render.invoke(activity)
+                val labels = views(field("body").get(activity) as View).filterIsInstance<TextView>()
+                fixtures.take(3).forEach { check ->
+                    val heading = labels.single { it.text.toString() == "${check.title} · 未通过" }
+                    assertEquals(android.graphics.Color.rgb(211, 47, 47), heading.currentTextColor)
+                    assertTrue(heading.typeface.isBold)
+                    assertTrue(labels.any { it.text.toString() == check.detail })
+                }
+                assertTrue(labels.none { it.text.toString().endsWith(" · 未验证") })
+                assertEquals(android.graphics.Color.rgb(58, 103, 160), labels.single { it.text.toString() == "正在检测 · 检测中" }.currentTextColor)
+                assertTrue(labels.any { it.text.toString() == "出口地区 · 参考" })
+                assertTrue(labels.any { it.text.toString() == "完整检查 · 通过" })
+                assertTrue(labels.any { it.text.toString() == "不完整检查 · 部分验证" })
+            } finally {
+                field("result").set(activity, previous)
+                field("tab").setInt(activity, previousTab)
+                render.invoke(activity)
+            }
+        }
+        assertEquals(before, LinkStore(context).load().serialize().toString())
+    }
+
     @Test fun liveSystemVpnDnsAndDiagnosticOrdering() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("diagnosticsLive") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

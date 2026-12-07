@@ -2,9 +2,9 @@
 
 在安卓手机本地管理代理节点、固定出口双跳和网络环境。支持多入口自动切换、一键测速与系统 VPN 连通性诊断。
 
-**当前版本：0.1.6 · Android 7.0+ · ARM64 · 个人侧载测试版**
+**当前版本：0.1.7 · Android 7.0+ · ARM64 · 个人侧载测试版**
 
-[下载安装包](https://github.com/poca233/ClaudeLinkAndroid/releases/download/v0.1.6/ClaudeLink-Android-0.1.6-arm64.apk) · [查看发布说明与完整源码包](https://github.com/poca233/ClaudeLinkAndroid/releases/tag/v0.1.6) · [详细使用指南](README-Android-zh.md) · [反馈问题](https://github.com/poca233/ClaudeLinkAndroid/issues/new/choose)
+[下载安装包](https://github.com/poca233/ClaudeLinkAndroid/releases/download/v0.1.7/ClaudeLink-Android-0.1.7-arm64.apk) · [查看发布说明与完整源码包](https://github.com/poca233/ClaudeLinkAndroid/releases/tag/v0.1.7) · [详细使用指南](README-Android-zh.md) · [反馈问题](https://github.com/poca233/ClaudeLinkAndroid/issues/new/choose)
 
 ## 能做什么
 
@@ -14,7 +14,7 @@
 - **最低延迟**：定期探测入口，选择延迟最低的可用入口，最终出口保持固定。
 - **全节点一键测速**：覆盖全部节点及链路，显示进度、毫秒或失败结果，支持取消和按延迟排序。
 - **系统 VPN 与诊断**：第一项验证系统 DNS/HTTPS，第二项检测 DNS 解析器；随后对照三个 IPv4 出口、Claude 服务、TLS、地区和时区，整轮最多 35 秒。
-- **DNS 泄露检测**：通过系统 VPN 查询 50 个随机域名，展示实际解析器 IP、服务商和地区；超时或覆盖不足显示未验证/部分验证，不按地区不同直接判断泄露。
+- **DNS 泄露检测**：通过系统 VPN 查询 50 个随机域名，展示实际解析器 IP、服务商和地区；未获取有效结果时红色显示「未通过」，覆盖不足显示「部分验证」，不按地区不同直接判断泄露。
 - **本机保存**：节点与订阅使用 Android Keystore 加密保存，无需 Root。
 
 支持 HTTP/HTTPS、SOCKS5、VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、AnyTLS。扩展参数和不同厂商系统仍需逐项验证。
@@ -29,16 +29,16 @@
 
 新建链路的入口和出口默认留空，选齐才能保存；编辑已有链路会回填原设置。测速前先断开本应用连接，测速衡量 HTTPS 连接延迟，并非下载带宽。
 
-## 0.1.6 更新
+## 0.1.7 更新
 
-将系统 VPN 网页访问固定为第一项，新增第二项 DNS 泄露检测；优化 trace 未提供、HTTP 401/403、TLS 和账户状态的区分，分别展示出口地区和系统时区。保留多入口双跳和小米 Android 17 网页访问修复。
+检测结果中原来的「未验证」统一改为亮红色加粗「未通过」，并以淡红色背景突出显示；保留具体原因，复制摘要同步使用相同状态。系统 VPN 网页访问和 DNS 泄露检测仍固定为前两项。
 
 [完整更新记录](CHANGELOG.md) · [验证记录](VALIDATION-Android.md)
 
 ## 已验证的范围
 
 - 39 项 JVM 测试；内核选择规则的 2 项测试保留在 CI 中。
-- 小米 15 Pro / Android 17 的 9 项配置/网络回归检查及真实 VPN、DNS、诊断顺序和取消操作验证；保留此前的多入口界面验证记录。
+- 小米 15 Pro / Android 17 的 9 项配置/网络回归检查及真实 VPN、DNS、诊断顺序和取消操作验证；0.1.7 另外验证红色「未通过」的实际文字、颜色和加粗显示，保留此前的多入口界面记录。
 - 当前手机链路的随机域名 DNS 测试观察到 Cloudflare 解析器；完整结果与部分查询未返回的情况均按实际覆盖范围展示。
 - 使用可控 HTTP 入口和固定 SOCKS5 出口，验证故障切换、恢复回切、最低延迟选择及出口保持固定。
 

@@ -12,7 +12,16 @@ data class LinkResponse(val code: Int, val body: String, val elapsed: Long, val 
 data class LinkExitReference(val location: String, val timeZone: String?)
 data class LinkCheck(val title: String, val detail: String, val kind: Int = 0, val ip: String? = null,
     val pending: Boolean = false, val tlsVerified: Boolean? = null, val reference: LinkExitReference? = null,
-    val label: String? = null)
+    val label: String? = null) {
+    val displayLabel: String get() = when {
+        pending -> "检测中"
+        label == "未验证" -> "未通过"
+        label != null -> label
+        kind > 0 -> "通过"
+        kind < 0 -> "失败"
+        else -> "注意"
+    }
+}
 
 object LinkNetwork {
     fun get(url: String, proxy: Boolean, limit: Int = 256 * 1024, follow: Boolean = false, systemRoute: Boolean = false,
