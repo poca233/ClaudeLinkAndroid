@@ -403,36 +403,50 @@ class ClaudeLinkActivity : AppCompatActivity(), ServiceConnection.Callback {
     private fun diagnostics() {
         card().apply {
             line("环境与连通性", 23, true)
-            line("分别检测系统 VPN 网页访问和本地代理。浏览器能否使用，应重点看系统 VPN 检测。HTTP 401 仅说明服务器响应；403 需在 Claude App 中核对。", 13)
+            line("先看系统 VPN 网页访问和 DNS 泄露检测，再看代理出口与 Claude 服务。401 只说明 HTTPS 可达；403 需用浏览器核对。", 13)
+            line("DNS 使用 BrowserLeaks 服务，查询 50 个随机域名，展示解析器 IP、服务商和地区；服务会看到本次测试的出口和 DNS 信息。浏览器自带安全 DNS 请到原网页核对。", 12)
             action("开始检测", true, status == Status.Started && busy.isEmpty()) {
                 task("检测中") {
                     checkedAt = Date()
                     try {
                         result = LinkNetwork.checks(state.ipv6) { checks, done, total ->
-                            result = checks; progressText = "已完成 $done / $total 项 · 本轮最多 20 秒"; render()
+                            result = checks; progressText = "已完成 $done / $total 个网络探测 · 本轮最多 ${LinkDiagnostics.TOTAL_TIMEOUT_MS / 1000} 秒"; render()
                         }
                     } catch (e: CancellationException) {
-                        result = result.map { if (it.detail == "等待检测…") it.copy(detail = "已取消，未验证") else it }
+                        result = result.map { if (it.pending) it.copy(detail = "已取消，未验证", pending = false, label = "未验证") else it }
                         throw e
                     }
                 }
             }
             if (status != Status.Started) line("请先连接节点。", 13).setTextColor(accent)
             checkedAt?.let { line("检测时间：${DateFormat.getTimeInstance().format(it)}", 12) }
-            if (result.isNotEmpty()) action("复制诊断摘要") {
-                val summary = "Claude Link Android ${BuildConfig.VERSION_NAME}\n${checkedAt ?: ""}\n" + result.joinToString("\n\n") { "${it.title}\n${it.detail}" }
-                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("诊断摘要", summary))
-                toast("已复制（包含出口 IP，请按需分享）")
+        }
+        result.forEach { check -> card().apply {
+            val label = if (check.pending) "检测中" else check.label ?: when { check.kind > 0 -> "通过"; check.kind < 0 -> "失败"; else -> "注意" }
+            line("${check.title} · $label", 17, true).setTextColor(when {
+                check.pending || check.label == "参考" -> Color.rgb(58, 103, 160)
+                check.label == "未验证" -> muted
+                check.kind > 0 -> Color.rgb(46, 121, 85)
+                check.kind < 0 -> Color.rgb(176, 66, 58)
+                else -> accent
+            })
+            line(check.detail)
+            if (check.title == LinkDnsLeak.TITLE) action("用浏览器核对 DNS 泄露", enabled = status == Status.Started && busy.isEmpty()) {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(LinkDnsLeak.PAGE))) }
+                    .onFailure { toast("未找到浏览器，请手动打开 ${LinkDnsLeak.PAGE}") }
             }
-            action("用浏览器核对登录页", enabled = status == Status.Started && busy.isEmpty()) {
+            if (check.title == "Claude 登录页") action("用浏览器核对登录页", enabled = status == Status.Started && busy.isEmpty()) {
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai/login"))) }
                     .onFailure { toast("未找到浏览器，请手动打开 Claude App 核对") }
             }
-        }
-        result.forEach { check -> card().apply {
-            line(check.title, 17, true).setTextColor(when { check.kind > 0 -> Color.rgb(46, 121, 85); check.kind < 0 -> Color.rgb(176, 66, 58); else -> accent })
-            line(check.detail)
         } }
+        if (result.isNotEmpty()) card().apply {
+            action("复制诊断摘要") {
+                val summary = "Claude Link Android ${BuildConfig.VERSION_NAME}\n${checkedAt ?: ""}\n" + result.joinToString("\n\n") { "${it.title}\n${it.detail}" }
+                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("诊断摘要", summary))
+                toast("已复制（包含出口和 DNS IP，请按需分享）")
+            }
+        }
     }
 
     private fun preferences() {

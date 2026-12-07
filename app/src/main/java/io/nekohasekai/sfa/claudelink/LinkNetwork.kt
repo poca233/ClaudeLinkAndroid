@@ -6,18 +6,22 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
-import java.util.TimeZone
 import javax.net.ssl.HttpsURLConnection
 
 data class LinkResponse(val code: Int, val body: String, val elapsed: Long, val tls: String, val headers: Map<String, List<String>>)
-data class LinkCheck(val title: String, val detail: String, val kind: Int = 0, val ip: String? = null)
+data class LinkExitReference(val location: String, val timeZone: String?)
+data class LinkCheck(val title: String, val detail: String, val kind: Int = 0, val ip: String? = null,
+    val pending: Boolean = false, val tlsVerified: Boolean? = null, val reference: LinkExitReference? = null,
+    val label: String? = null)
 
 object LinkNetwork {
     fun get(url: String, proxy: Boolean, limit: Int = 256 * 1024, follow: Boolean = false, systemRoute: Boolean = false,
-        readBody: Boolean = true, control: LinkRequestControl? = null, headers: Map<String, String> = emptyMap()): LinkResponse {
+        readBody: Boolean = true, control: LinkRequestControl? = null, headers: Map<String, String> = emptyMap(),
+        network: android.net.Network? = null): LinkResponse {
         val address = URL(url)
         require(address.protocol in setOf("http", "https")) { "仅支持 HTTP/HTTPS 地址" }
         val connection = (when {
+            network != null -> { require(!proxy); network.openConnection(address, Proxy.NO_PROXY) }
             proxy -> address.openConnection(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 17890)))
             systemRoute -> address.openConnection(Proxy.NO_PROXY)
             else -> address.openConnection()
@@ -52,8 +56,8 @@ object LinkNetwork {
 
     suspend fun request(url: String, proxy: Boolean, limit: Int = 256 * 1024, follow: Boolean = false,
         systemRoute: Boolean = false, readBody: Boolean = true, timeoutMs: Long = 12_000,
-        headers: Map<String, String> = emptyMap()): LinkResponse = LinkDeadline.run(timeoutMs) { control ->
-        get(url, proxy, limit, follow, systemRoute, readBody, control, headers)
+        headers: Map<String, String> = emptyMap(), network: android.net.Network? = null): LinkResponse = LinkDeadline.run(timeoutMs) { control ->
+        get(url, proxy, limit, follow, systemRoute, readBody, control, headers, network)
     }
 
     suspend fun subscription(url: String, proxy: Boolean): LinkResponse {
@@ -87,7 +91,9 @@ object LinkNetwork {
     suspend fun checks(ipv6: Boolean, progress: (List<LinkCheck>, Int, Int) -> Unit = { _, _, _ -> }): List<LinkCheck> {
         val probes = listOf(
             LinkProbe("系统 VPN 网页访问", 18_000) { control -> LinkSystemNetwork.check(control) },
-            LinkProbe("出口与时区", 14_000) { control ->
+            LinkProbe(LinkDnsLeak.TITLE, LinkDnsLeak.TIMEOUT_MS + 1000, workerDeadline = false,
+                pendingDetail = "正在查询 50 个随机域名（IPv4-only / IPv6-only 各 25 个），最多 30 秒…") { _ -> LinkSystemNetwork.dnsLeak(ipv6) },
+            LinkProbe("普通出口", 14_000) { control ->
                     val r = get("https://api.ipify.org?format=json", true, limit = 4096, control = control)
                     require(r.code == 200)
                     val ip = JSONObject(r.body).getString("ip")
@@ -100,40 +106,27 @@ object LinkNetwork {
                             zone = info.optJSONObject("timezone")?.optString("id")
                         }
                     }
-                    val zoneText = zone?.takeIf { it in TimeZone.getAvailableIDs() }?.let {
-                        val matches = TimeZone.getDefault().hasSameRules(TimeZone.getTimeZone(it))
-                        "\n出口参考时区：$it\n手机时区：${TimeZone.getDefault().id}\n时区规则：${if (matches) "匹配" else "不同，可按需手动调整"}"
-                    } ?: "\n未获取出口时区"
-                    LinkCheck("出口与时区", "$ip\n$geo$zoneText", 1, ip)
-            },
-            LinkProbe("IPv6") { control ->
-                    val r = get("https://api6.ipify.org?format=json", true, limit = 4096, control = control)
-                    if (r.code == 200) LinkCheck("IPv6", "通过当前代理可访问 IPv6 出口：${JSONObject(r.body).optString("ip")}" + if (!ipv6) "\n这是代理服务器的出口能力；手机 IPv6 已在隧道内限制。" else "", 0)
-                    else LinkCheck("IPv6", "IPv6 出口探测 HTTP ${r.code}；${if (ipv6) "隧道允许 IPv6" else "隧道限制 IPv6"}", 0)
+                    LinkCheck("普通出口", "$ip · ${r.elapsed} ms\n通过本地 HTTP 代理独立检测；不代表系统 VPN 网页可用。", 1, ip,
+                        reference = LinkExitReference(geo, zone))
             },
             *listOf("Cloudflare 出口" to "https://www.cloudflare.com/cdn-cgi/trace", "Claude 出口" to "https://api.anthropic.com/cdn-cgi/trace").map { (name, url) ->
                 LinkProbe(name) { control ->
                         val r = get(url, true, limit = 16 * 1024, control = control)
-                        val ip = r.body.lineSequence().find { it.startsWith("ip=") }?.substringAfter('=')?.trim()
-                        require(r.code == 200 && !ip.isNullOrBlank())
-                        LinkCheck(name, "$ip · ${r.elapsed} ms", 1, ip)
+                        LinkDiagnostics.trace(name, r)
                 }
             }.toTypedArray(),
-            *listOf("Claude API" to "https://api.anthropic.com/v1/models", "Claude 登录页" to "https://claude.ai/login", "登录跳转域名" to "https://claude.com/", "OAuth 服务域名" to "https://platform.claude.com/").map { (name, url) ->
+            *listOf("Anthropic API" to "https://api.anthropic.com/v1/models", "Claude 登录页" to "https://claude.ai/login", "登录跳转域名" to "https://claude.com/", "OAuth 服务域名" to "https://platform.claude.com/").map { (name, url) ->
                 LinkProbe(name) { control ->
                         // Only HTTP status/TLS are needed; never wait for a challenge or streaming page body.
                         val r = get(url, true, readBody = false, control = control)
-                        val explanation = when {
-                            r.code == 401 -> "服务器已响应，需要账户授权"
-                            r.code == 403 -> "请求被拒绝，请用 Claude App 实际核对"
-                            r.code == 429 -> "服务器限流"
-                            r.code in 300..399 -> "收到跳转响应"
-                            r.code in 200..299 -> "可达"
-                            else -> "服务器已响应，结果不代表登录成功"
-                        }
-                        LinkCheck(name, "HTTP ${r.code} · ${r.elapsed} ms\n$explanation\nTLS：${r.tls.ifBlank { "未获取" }}", if (r.code in 200..399 || r.code == 401) 1 else 0)
+                        LinkDiagnostics.service(name, r)
                 }
             }.toTypedArray(),
+            LinkProbe("IPv6 出口能力", optional = true) { control ->
+                val r = get("https://api6.ipify.org?format=json", true, limit = 4096, control = control)
+                if (r.code == 200) LinkCheck("IPv6 出口能力", "代理服务器的 IPv6 出口：${JSONObject(r.body).optString("ip")}\n${if (!ipv6) "手机 IPv6 已在隧道内限制。" else "手机隧道允许 IPv6。"}\n这不是 IPv6 泄露结论。", label = "参考")
+                else LinkCheck("IPv6 出口能力", "探测 HTTP ${r.code}；无法确认代理的 IPv6 出口能力。", label = "未验证")
+            },
         )
         return LinkDiagnostics.run(probes, progress = progress)
     }

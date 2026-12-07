@@ -17,6 +17,23 @@ import kotlin.coroutines.resumeWithException
 
 /** Tests the Android default route and DNS, without the app's explicit HTTP proxy. */
 object LinkSystemNetwork {
+    fun vpnNetwork(): android.net.Network? = Application.connectivity.activeNetwork?.takeIf { network ->
+        Application.connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    }
+
+    suspend fun dnsLeak(ipv6: Boolean): LinkCheck {
+        val network = vpnNetwork() ?: return LinkCheck(LinkDnsLeak.TITLE, "当前应用未使用系统 VPN，已跳过，未验证。请先连接 VPN。", label = "未验证")
+        val result = LinkDnsLeak.check(ipv6) { url ->
+            check(vpnNetwork() == network) { "VPN changed" }
+            // Pin every socket AND DNS lookup to the observed VPN. A lost VPN must
+            // not silently turn this leak check into a physical-network request.
+            LinkNetwork.request(url, false, limit = 64 * 1024, systemRoute = true,
+                timeoutMs = 4000, network = network, headers = mapOf("Cache-Control" to "no-store"))
+        }
+        return if (vpnNetwork() == network) result else LinkCheck(LinkDnsLeak.TITLE,
+            "检测期间系统 VPN 已断开或改变，结果作废，未验证。请重新连接后再检测。", label = "未验证")
+    }
+
     private suspend fun resolve(): List<InetAddress> = withTimeout(12_000) {
         if (Build.VERSION.SDK_INT >= 29) {
             suspendCancellableCoroutine { continuation ->
