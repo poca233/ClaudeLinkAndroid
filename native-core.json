@@ -1,0 +1,9 @@
+{
+  "base_version": "1.14.8",
+  "base_commit": "b5576563db0e9cd475f2140d40c269e99dab0085",
+  "modified_commit": "9af5a50",
+  "extension": "selection_strategy=fallback",
+  "source_directory": "vendor/sing-box",
+  "asset_url": "https://github.com/poca233/ClaudeLinkAndroid/releases/download/v0.1.5/libbox-1.14.8-claudelink.aar",
+  "sha256": "8823af727112028903bb7bf9fc9c7a51342115cd3dc8248624f8c4a1bf6590e8"
+}

@@ -1,0 +1,141 @@
+diff --git a/option/group.go b/option/group.go
+index bc0c07e..c00f7f0 100644
+--- a/option/group.go
++++ b/option/group.go
+@@ -9,6 +9,8 @@ type SelectorOutboundOptions struct {
+ }
+ 
+ type URLTestOutboundOptions struct {
++	// Claude Link: ordered availability instead of latency ranking when set to fallback.
++	SelectionStrategy         string             `json:"selection_strategy,omitempty" enum:"latency,fallback"`
+ 	Outbounds                 []string           `json:"outbounds" reference:"outbound"`
+ 	URL                       string             `json:"url,omitempty"`
+ 	Interval                  badoption.Duration `json:"interval,omitempty"`
+diff --git a/protocol/group/claudelink_fallback_test.go b/protocol/group/claudelink_fallback_test.go
+new file mode 100644
+index 0000000..92c7759
+--- /dev/null
++++ b/protocol/group/claudelink_fallback_test.go
+@@ -0,0 +1,54 @@
++package group
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/urltest"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type fallbackFixture struct {
++	outbound.Adapter
++	N.Dialer
++}
++
++func TestOrderedFallbackAndRecovery(t *testing.T) {
++	first := &fallbackFixture{Adapter: outbound.NewAdapter("test", "first", []string{N.NetworkTCP}, nil)}
++	second := &fallbackFixture{Adapter: outbound.NewAdapter("test", "second", []string{N.NetworkTCP}, nil)}
++	history := urltest.NewHistoryStorage()
++	g := &URLTestGroup{selectionStrategy: "fallback", history: history, outbounds: []adapter.Outbound{first, second}}
++	history.StoreURLTestHistory("first", &adapter.URLTestHistory{Time: time.Now(), Delay: 500})
++	history.StoreURLTestHistory("second", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
++	check := func(want adapter.Outbound, healthy bool) {
++		t.Helper()
++		got, ok := g.Select(N.NetworkTCP)
++		if got != want || ok != healthy {
++			t.Fatalf("selection = %v/%v, want %v/%v", got, ok, want, healthy)
++		}
++		g.selectedOutboundTCP.Store(got)
++	}
++	check(first, true) // Priority wins even though the second entry is faster.
++	history.DeleteURLTestHistory("first")
++	check(second, true)
++	history.StoreURLTestHistory("first", &adapter.URLTestHistory{Time: time.Now(), Delay: 500})
++	check(first, true) // Return to the recovered preferred entry.
++	history.DeleteURLTestHistory("first")
++	history.DeleteURLTestHistory("second")
++	check(first, false) // Never replace the chain with direct routing.
++}
++
++func TestLatencyPolicyStillChoosesFastestEntry(t *testing.T) {
++	first := &fallbackFixture{Adapter: outbound.NewAdapter("test", "first", []string{N.NetworkTCP}, nil)}
++	second := &fallbackFixture{Adapter: outbound.NewAdapter("test", "second", []string{N.NetworkTCP}, nil)}
++	history := urltest.NewHistoryStorage()
++	history.StoreURLTestHistory("first", &adapter.URLTestHistory{Time: time.Now(), Delay: 500})
++	history.StoreURLTestHistory("second", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
++	g := &URLTestGroup{tolerance: 1, history: history, outbounds: []adapter.Outbound{first, second}}
++	g.selectedOutboundTCP.Store(first)
++	if got, healthy := g.Select(N.NetworkTCP); got != second || !healthy {
++		t.Fatal("lowest latency selection changed")
++	}
++}
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index f4063a0..a83b9d7 100644
+--- a/protocol/group/urltest.go
++++ b/protocol/group/urltest.go
+@@ -45,6 +45,7 @@ type URLTest struct {
+ 	link                         string
+ 	interval                     time.Duration
+ 	tolerance                    uint16
++	selectionStrategy            string
+ 	idleTimeout                  time.Duration
+ 	group                        *URLTestGroup
+ 	checkAccess                  sync.Mutex
+@@ -52,6 +53,9 @@ type URLTest struct {
+ }
+ 
+ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.URLTestOutboundOptions) (adapter.Outbound, error) {
++	if options.SelectionStrategy != "" && options.SelectionStrategy != "latency" && options.SelectionStrategy != "fallback" {
++		return nil, E.New("unknown URL test selection strategy")
++	}
+ 	outbound := &URLTest{
+ 		Adapter:                      outbound.NewAdapter(C.TypeURLTest, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
+ 		ctx:                          ctx,
+@@ -61,6 +65,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 		link:                         options.URL,
+ 		interval:                     time.Duration(options.Interval),
+ 		tolerance:                    options.Tolerance,
++		selectionStrategy:            options.SelectionStrategy,
+ 		idleTimeout:                  time.Duration(options.IdleTimeout),
+ 		interruptExternalConnections: options.InterruptExistConnections,
+ 	}
+@@ -94,6 +99,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 			return err
+ 		}
+ 		s.group = group
++		s.group.selectionStrategy = s.selectionStrategy
+ 	case adapter.StartStateStarted:
+ 		s.group.PostStart()
+ 		scope.Add(s.group.Close)
+@@ -223,6 +229,7 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
+ }
+ 
+ type URLTestGroup struct {
++	selectionStrategy            string
+ 	ctx                          context.Context
+ 	outbound                     adapter.OutboundManager
+ 	pause                        pause.Manager
+@@ -326,6 +333,21 @@ func (g *URLTestGroup) Close() error {
+ }
+ 
+ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
++	if g.selectionStrategy == "fallback" {
++		// Recovered higher-priority entries take precedence at the next health update.
++		for _, detour := range g.outbounds {
++			if common.Contains(detour.Network(), network) && g.history.LoadURLTestHistory(RealTag(detour, network)) != nil {
++				return detour, true
++			}
++		}
++		// No direct fallback: attempts still traverse an explicitly configured entry.
++		for _, detour := range g.outbounds {
++			if common.Contains(detour.Network(), network) {
++				return detour, false
++			}
++		}
++		return nil, false
++	}
+ 	var minDelay uint16
+ 	var minOutbound adapter.Outbound
+ 	var selectedOutbound adapter.Outbound

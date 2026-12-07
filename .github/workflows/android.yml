@@ -1,0 +1,55 @@
+name: Android checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android build, unit tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Check public files
+        run: python3 scripts/check-publication.py
+      - name: Prepare pinned native core
+        run: python3 scripts/prepare-libbox.py
+      - name: Install Android build packages
+        run: |
+          printf 'y\n%.0s' {1..20} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.1' 'build-tools;36.0.0' 'ndk;28.0.13004108'
+      - name: Build and verify
+        run: bash gradlew :app:testOtherDebugUnitTest :app:lintOtherDebug :app:assembleOtherDebug --console plain --max-workers=4
+
+  core:
+    name: Native entry selection rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: vendor/sing-box/go.sum
+      - name: Verify ordered fallback and latency rules
+        working-directory: vendor/sing-box
+        run: go test ./protocol/group -run 'TestOrderedFallbackAndRecovery|TestLatencyPolicyStillChoosesFastestEntry' -count=1
